@@ -256,6 +256,11 @@ func (c Config) ValidateSwarm() error {
 			return fmt.Errorf("swarm.hive_workers %s: when_exhausted must be %q or %q", label, ExhaustedPrimary, ExhaustedError)
 		}
 	}
+	// Swarm never moves the main session: a lane that would catch it is
+	// refused, not just warned about.
+	if w := c.SwarmWarnings(); len(w) > 0 {
+		return fmt.Errorf("%s; give helper agents a model your main session doesn't use", w[0])
+	}
 	if m := c.Swarm.OverflowMode; m != "" && !contains(OverflowModes, m) {
 		return fmt.Errorf("swarm.overflow_mode: unknown mode %q (available: %s)", m, strings.Join(OverflowModes, ", "))
 	}
@@ -361,6 +366,7 @@ func validLaneMode(m string) bool { return contains(LaneModes, m) }
 var mainSessionProbes = []string{"claude-opus-4-7", "claude-opus-5-5", "claude-opus-x", "claude-fable-5-2", "claude-fable-x"}
 
 // SwarmWarnings lists lane patterns that match a main-session model.
+// ValidateSwarm refuses a config that has any.
 func (c Config) SwarmWarnings() []string {
 	probes := append([]string{}, mainSessionProbes...)
 	for k := range c.FallbackChain {
