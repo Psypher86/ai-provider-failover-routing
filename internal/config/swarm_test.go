@@ -74,3 +74,10 @@ func TestSwarmWarnsOnMainSessionModels(t *testing.T) {
 		t.Errorf("haiku warned: %v", w)
 	}
 }
+
+func TestSwarmRefusesLaneCatchingMainSession(t *testing.T) {
+	l := HiveLaneConfig{Name: "h", MatchModels: []string{"claude-opus-*"}, Routes: []string{"groq-free"}, Mode: ModeInOrder}
+	if err := swarmCfg(l).ValidateSwarm(); err == nil || !strings.Contains(err.Error(), "main-session") {
+		t.Fatalf("a lane catching Opus was accepted: %v", err)
+	}
+}

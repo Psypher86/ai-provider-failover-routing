@@ -127,6 +127,17 @@ Swarm spreads work across free and cheap providers. It is off unless `config.jso
 
 The idea comes from the free-swarm projects, where a main Claude session plans and checks while workers on free models do the grunt work. Claude Burst Swarm does the same inside the gateway, so it works with ordinary Claude Code and there is no separate tool to run.
 
+**Why spread work this way.** Each part follows an idea with published evidence behind it:
+
+- Sending easy work to cheaper models and keeping the strong model for hard work cuts cost with little loss of quality: [FrugalGPT](https://arxiv.org/abs/2305.05176) (Chen, Zaharia and Zou, Transactions on Machine Learning Research, 2024) and [RouteLLM](https://arxiv.org/abs/2406.18665) (Ong and others, ICLR 2025). This is Hive Workers.
+- Choosing the less loaded of a few servers spreads load far more evenly than sending everything to one: [The power of two choices in randomized load balancing](https://www.eecs.harvard.edu/~michaelm/abstracts/tpds2001.html) (Mitzenmacher, IEEE Transactions on Parallel and Distributed Systems, 2001). This is Forager Routing's `most_headroom`.
+- Sending the same request to more than one server and keeping the first answer cuts the slowest response times: "hedged requests" in [The Tail at Scale](https://research.google/pubs/pub40801/) (Dean and Barroso, Communications of the ACM, 2013). This is Scout Dispatch.
+- Many simple workers sharing a job, with no single one in charge of all of it, is the swarm intelligence that ant colony methods are built on: [Ant colony optimization: Introduction and recent trends](https://www.iiia.csic.es/~christian.blum/downloads/blum_aco_PLR2005.pdf) (Blum, Physics of Life Reviews, Elsevier, 2005).
+
+**What leaves your Mac.** Swarm never sends your Claude login to another provider, but the request itself goes there: the conversation, code and tool output in it. Free tiers often keep, and some train on, what they are sent. Check each provider's terms before adding it, and see [Automask](automask.md), which reduces (it does not remove) what personal data leaves your Mac.
+
+**Out of credit versus busy.** A provider that answers out of credit is skipped for 15 minutes; one that is only busy (rate limited) is skipped for a minute, or for as long as its Retry-After header says, up to 15 minutes.
+
 ### Hive Workers
 
 A lane matches requests by the model they ask for. Tell Claude Code to run helper agents on a model your main session does not use, such as Haiku (in Claude Code, a subagent's `model` setting; check Claude Code's documentation for the current options), then match that model in a lane:
@@ -151,7 +162,8 @@ A lane matches requests by the model they ask for. Tell Claude Code to run helpe
 - A route that is resting is skipped. A route that answers out of credit or rate limited rests exactly as in overflow, and it rests everywhere it is used: resting is keyed by the route's name, not by its position.
 - `when_exhausted` decides what happens when every lane route has failed or is resting: `primary` (the default) sends the request down the normal path above, `error` returns the last error to Claude Code.
 - Overflow pruning applies to lane requests unless the lane sets `prune` to false.
-- A lane pattern that matches a main-session model (Opus, Fable or a `fallback_chain` model) is warned about at startup, in `claude-burst status` and when the config is saved, because it would send your main session to free providers.
+- A lane pattern that matches a main-session model (Opus, Fable or a `fallback_chain` model) is refused when the config is loaded or saved, because it would send your main session to free providers.
+- Lanes match by model name, not by who sent the request. If you pick the lane's model (Haiku, say) for your main session too, the main session goes to the lane. Give helper agents a model you never use for the main session.
 
 ### Forager Routing
 
@@ -191,7 +203,7 @@ It is a mode for a Hive Workers lane (`"mode": "scout_dispatch"`) and for overfl
 
 - **Free routes only.** A route can be used by Scout Dispatch only if its route definition has `"free": true`; a paid route is refused unless `allow_paid` is true. For overflow, every overflow route must qualify. The primary, and any route that sends your Anthropic login, can never be used.
 - The request goes to up to `max_parallel` awake routes (default 2, at most 3), in the group's order.
-- **The winner** is the first route to produce real content: for a streamed reply, its first content block (not its headers, which can arrive quickly and still be followed by an error); for a reply that is not streamed, the first complete successful reply. The other scouts are cancelled at once, so their connections close and the providers stop generating.
+- **The winner** is the first route to produce real content: for a streamed reply, its first content block (not its headers, which can arrive quickly and still be followed by an error); for a reply that is not streamed, the first complete successful reply. Burst cancels the other scouts at once and closes their connections. Whether a provider then stops generating, and whether it still counts the request against your free allowance, is up to that provider: assume it may.
 - A scout that answers out of credit or rate limited is rested as usual.
 - Requests larger than `max_input_tokens` (default 60,000, estimated at four bytes a token) are not scouted: they walk the group in order. Big contexts multiply the waste and break free-tier limits.
 - If every scout fails, the group's remaining routes are tried in order, then `when_exhausted` (lanes) or today's behaviour (overflow).
