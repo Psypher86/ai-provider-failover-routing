@@ -58,6 +58,9 @@ type Server struct {
 	routeIDs []string
 	// lanes are the Swarm Hive Workers lanes; see swarm.go.
 	lanes []*hiveLane
+	// mindCombiner is the fallbacks index of the Hive Mind's combiner, -1
+	// if there is none; see swarm_mind.go.
+	mindCombiner int
 	// overflowForager is set when swarm.overflow_mode is forager_routing.
 	overflowForager *foragerGroup
 	forager         foragerState

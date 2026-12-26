@@ -25,6 +25,52 @@ type SwarmConfig struct {
 	// ScoutDispatch tunes Scout Dispatch, for overflow and for lanes whose
 	// mode is scout_dispatch.
 	ScoutDispatch *ScoutConfig `json:"scout_dispatch,omitempty"`
+	// HiveMind tunes the Hive Mind, for lanes whose mode is hive_mind.
+	HiveMind *HiveMindConfig `json:"hive_mind,omitempty"`
+}
+
+// HiveMindConfig tunes the Hive Mind: several workers answer a request on
+// their own, then the combiner reads every answer and writes one reply.
+type HiveMindConfig struct {
+	// Combiner names the route that writes the reply. Required: Swarm never
+	// picks it for you. It is sent each request once, so it may be paid.
+	Combiner       string `json:"combiner"`
+	Minds          int    `json:"minds,omitempty"`            // default 3, 2 to 4
+	MaxInputTokens int    `json:"max_input_tokens,omitempty"` // default 60000; larger requests go in order
+	WaitSeconds    int    `json:"wait_seconds,omitempty"`     // default 60; how long to wait for the workers
+	AllowPaid      bool   `json:"allow_paid,omitempty"`       // lets workers use paid routes
+}
+
+// Hive Mind limits.
+const (
+	HiveMindCap          = 4
+	defaultHiveMinds     = 3
+	defaultMindMaxTokens = 60000
+	defaultMindWait      = 60 * time.Second
+)
+
+// MindCount is minds with the default applied.
+func (c *HiveMindConfig) MindCount() int {
+	if c == nil || c.Minds == 0 {
+		return defaultHiveMinds
+	}
+	return c.Minds
+}
+
+// InputTokenLimit is max_input_tokens with the default applied.
+func (c *HiveMindConfig) InputTokenLimit() int {
+	if c == nil || c.MaxInputTokens <= 0 {
+		return defaultMindMaxTokens
+	}
+	return c.MaxInputTokens
+}
+
+// Wait is wait_seconds with the default applied.
+func (c *HiveMindConfig) Wait() time.Duration {
+	if c == nil || c.WaitSeconds <= 0 {
+		return defaultMindWait
+	}
+	return time.Duration(c.WaitSeconds) * time.Second
 }
 
 // ScoutConfig tunes Scout Dispatch: one request sent to two or three free
@@ -120,6 +166,7 @@ const (
 	ModeInOrder         = "in_order"
 	ModeForager         = "forager_routing"
 	ModeScout           = "scout_dispatch"
+	ModeMind            = "hive_mind"
 	ExhaustedPrimary    = "primary"
 	ExhaustedError      = "error"
 	SecondaryRouteAlias = "secondary"
@@ -129,9 +176,10 @@ const (
 func (l HiveLaneConfig) PruneOn() bool { return l.Prune == nil || *l.Prune }
 
 // LaneModes are the modes a lane can use, in the order the docs list them.
-var LaneModes = []string{ModeInOrder, ModeForager, ModeScout}
+var LaneModes = []string{ModeInOrder, ModeForager, ModeScout, ModeMind}
 
-// OverflowModes are the modes overflow_mode can name.
+// OverflowModes are the modes overflow_mode can name. The Hive Mind is not
+// one: overflow carries the main session, and it is for helper agents.
 var OverflowModes = []string{ModeInOrder, ModeForager, ModeScout}
 
 // Exhausted is when_exhausted with the default filled in.
@@ -283,6 +331,9 @@ func (c Config) ValidateSwarm() error {
 	if sc := c.Swarm.ScoutDispatch; sc != nil && sc.MaxParallel > ScoutParallelCap {
 		return fmt.Errorf("swarm.scout_dispatch: max_parallel is at most %d", ScoutParallelCap)
 	}
+	if err := c.validateHiveMind(); err != nil {
+		return err
+	}
 	allowPaid := c.Swarm.ScoutDispatch != nil && c.Swarm.ScoutDispatch.AllowPaid
 	if !allowPaid {
 		routes, ids := c.ActiveRoutes(), c.RouteIDs()
@@ -313,6 +364,45 @@ func (c Config) ValidateSwarm() error {
 		}
 		if err := c.checkSwarmRoutes("swarm.forager_routing", f.Routes); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validateHiveMind checks the hive_mind block and the lanes that use it.
+func (c Config) validateHiveMind() error {
+	hm := c.Swarm.HiveMind
+	if hm != nil {
+		if n := hm.MindCount(); n < 2 || n > HiveMindCap {
+			return fmt.Errorf("swarm.hive_mind: minds must be 2 to %d", HiveMindCap)
+		}
+		if hm.Combiner != "" {
+			if err := c.checkSwarmRoutes("swarm.hive_mind combiner", []string{hm.Combiner}); err != nil {
+				return err
+			}
+		}
+	}
+	if !c.usesMode(ModeMind) {
+		return nil
+	}
+	if hm == nil || hm.Combiner == "" {
+		return fmt.Errorf("swarm.hive_mind: choose a combiner, the route that writes the reply (names: secondary, %s)", strings.Join(c.RouteIDs(), ", "))
+	}
+	routes := c.ActiveRoutes()
+	for _, l := range c.Swarm.HiveWorkers {
+		if l.Mode != ModeMind {
+			continue
+		}
+		seen := map[int]bool{}
+		for _, name := range l.Routes {
+			i := c.RouteIndex(name)
+			seen[i] = true
+			if !hm.AllowPaid && !routes[i].Free {
+				return fmt.Errorf("swarm.hive_workers %s: hive_mind sends each request to several routes, so it uses only routes marked \"free\": true; route %q is not (set swarm.hive_mind.allow_paid to allow paid routes)", l.Name, name)
+			}
+		}
+		if len(seen) < 2 {
+			return fmt.Errorf("swarm.hive_workers %s: hive_mind needs at least two different routes", l.Name)
 		}
 	}
 	return nil

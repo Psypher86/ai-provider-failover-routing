@@ -354,6 +354,9 @@ func reportSwarm(cfg config.Config) {
 		fmt.Printf("  hive_workers lane %q: %s -> %s (mode %s, when exhausted: %s)\n",
 			lane.Name, strings.Join(lane.MatchModels, ", "), strings.Join(lane.Routes, " then "), lane.Mode, lane.Exhausted())
 	}
+	if hm := cfg.Swarm.HiveMind; hm != nil {
+		fmt.Printf("  hive mind: %d workers answer, %s combines (requests up to %d tokens)\n", hm.MindCount(), hm.Combiner, hm.InputTokenLimit())
+	}
 	for _, w := range cfg.SwarmWarnings() {
 		fmt.Println("  WARNING: " + w)
 	}

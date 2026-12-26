@@ -155,6 +155,14 @@ func (s *Server) forwardLane(w http.ResponseWriter, r *http.Request, body []byte
 		s.scoutDispatch(w, in, body, order, lane, wk.exhausted, swarmHive+" lane="+lane.name)
 		return
 	}
+	if lane.mode == config.ModeMind {
+		in := r
+		if !lane.prune {
+			in = in.WithContext(context.WithValue(in.Context(), pruneOffKey{}, true))
+		}
+		s.hiveMind(w, in, body, lane, wk.exhausted, swarmHive+" lane="+lane.name)
+		return
+	}
 	pos := s.nextAwakeIn(order, 0)
 	if pos < 0 {
 		s.logger.Printf("req=%s swarm part=%s lane=%q every route resting -> %s", rid, swarmHive, lane.name, lane.whenExhausted)

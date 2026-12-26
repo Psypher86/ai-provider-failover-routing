@@ -124,6 +124,7 @@ Swarm spreads work across free and cheap providers. It is off unless `config.jso
 - **Hive Workers** are the helper agents the Queen sends out. Their requests go down their own chain of free or cheap providers.
 - **Forager Routing** spreads conversations across the free providers available, like foragers working different flower patches. Each conversation keeps returning to the same provider.
 - **Scout Dispatch** sends scouts out in two or three directions at once with the same request. The first one back with a good answer wins.
+- **The Hive Mind** asks several workers the same question. Each answers on its own, then one of them, the combiner, reads every answer and writes the best single reply.
 
 The idea comes from the free-swarm projects, where a main Claude session plans and checks while workers on free models do the grunt work. Claude Burst Swarm does the same inside the gateway, so it works with ordinary Claude Code and there is no separate tool to run.
 
@@ -132,7 +133,7 @@ The idea comes from the free-swarm projects, where a main Claude session plans a
 - Sending easy work to cheaper models and keeping the strong model for hard work cuts cost with little loss of quality: [FrugalGPT](https://arxiv.org/abs/2305.05176) (Chen, Zaharia and Zou, Transactions on Machine Learning Research, 2024) and [RouteLLM](https://arxiv.org/abs/2406.18665) (Ong and others, ICLR 2025). This is Hive Workers.
 - Choosing the less loaded of a few servers spreads load far more evenly than sending everything to one: [The power of two choices in randomized load balancing](https://www.eecs.harvard.edu/~michaelm/abstracts/tpds2001.html) (Mitzenmacher, IEEE Transactions on Parallel and Distributed Systems, 2001). This is Forager Routing's `most_headroom`.
 - Sending the same request to more than one server and keeping the first answer cuts the slowest response times: "hedged requests" in [The Tail at Scale](https://research.google/pubs/pub40801/) (Dean and Barroso, Communications of the ACM, 2013). This is Scout Dispatch.
-- Several free, open models working together can beat one top paid model: in [Mixture-of-Agents Enhances Large Language Model Capabilities](https://arxiv.org/abs/2406.04692) (Wang and others, ICLR 2025), a team of open models scored 65.1% on AlpacaEval 2.0 against 57.5% for GPT-4 Omni. This is the case for a swarm of free providers.
+- Several free, open models working together can beat one top paid model: in [Mixture-of-Agents Enhances Large Language Model Capabilities](https://arxiv.org/abs/2406.04692) (Wang and others, ICLR 2025), a team of open models scored 65.1% on AlpacaEval 2.0 against 57.5% for GPT-4 Omni. This is the Hive Mind.
 - Many simple workers sharing a job, with no single one in charge of all of it, is the swarm intelligence that ant colony methods are built on, and where the names come from: [Ant colony optimization: Introduction and recent trends](https://www.iiia.csic.es/~christian.blum/downloads/blum_aco_PLR2005.pdf) (Blum, Physics of Life Reviews, Elsevier, 2005).
 
 **What leaves your Mac.** Swarm never sends your Claude login to another provider, but the request itself goes there: the conversation, code and tool output in it. Free tiers often keep, and some train on, what they are sent. Check each provider's terms before adding it, and see [Automask](automask.md), which reduces (it does not remove) what personal data leaves your Mac.
@@ -159,7 +160,7 @@ A lane matches requests by the model they ask for. Tell Claude Code to run helpe
 ```
 
 - `routes` names routes: `secondary`, or the `name` of a `fallback_routes` entry. The primary can never be a lane route, and neither can any route that sends your Anthropic login.
-- `mode` is yours to choose; Swarm never picks one for you, and a lane without a mode is refused with the list of modes available. `in_order` tries the routes in the order listed, as overflow does. `forager_routing` spreads the lane's sessions across its routes, and `scout_dispatch` races each request across them (both below).
+- `mode` is yours to choose; Swarm never picks one for you, and a lane without a mode is refused with the list of modes available. `in_order` tries the routes in the order listed, as overflow does. `forager_routing` spreads the lane's sessions across its routes, `scout_dispatch` races each request across them, and `hive_mind` combines several answers into one (all below).
 - A route that is resting is skipped. A route that answers out of credit or rate limited rests exactly as in overflow, and it rests everywhere it is used: resting is keyed by the route's name, not by its position.
 - `when_exhausted` decides what happens when every lane route has failed or is resting: `primary` (the default) sends the request down the normal path above, `error` returns the last error to Claude Code.
 - Overflow pruning applies to lane requests unless the lane sets `prune` to false.
@@ -211,7 +212,41 @@ It is a mode for a Hive Workers lane (`"mode": "scout_dispatch"`) and for overfl
 - If Claude Code cancels, every scout is cancelled with it.
 - Each losing scout writes a `metrics.jsonl` row noted `scout waste`, with at least the request's input counted as its tokens.
 
-The order a model request is checked in: a Hive Workers lane first, then the normal path (the subscription, then `fallback_chain`, then overflow). `count_tokens` and Claude Code's control traffic never touch Swarm. Each request Swarm handles is recorded in `metrics.jsonl` with a `swarm` field naming the part (`hive_workers`, `forager_routing`, `scout_dispatch`).
+### The Hive Mind
+
+Scout Dispatch keeps the fastest answer. The Hive Mind keeps the best of all of them. It is a mode for a Hive Workers lane only (`"mode": "hive_mind"`): it is refused as an `overflow_mode`, because overflow carries the main session.
+
+```json
+"swarm": {
+  "hive_workers": [
+    {
+      "name": "helpers",
+      "match_models": ["claude-haiku-*"],
+      "routes": ["groq-free", "openrouter-free", "cerebras-free"],
+      "mode": "hive_mind"
+    }
+  ],
+  "hive_mind": {
+    "combiner": "openrouter-free",
+    "minds": 3,
+    "max_input_tokens": 60000,
+    "wait_seconds": 60,
+    "allow_paid": false
+  }
+}
+```
+
+1. **Each worker answers alone.** The request goes to the first `minds` awake routes of the lane (default 3, 2 to 4) at once. None sees another's answer. A tool a worker wants to call is written down as a proposal, not run.
+2. **The combiner decides.** The `combiner` route gets the original request with every answer added, checks them against each other and writes the one reply Claude Code sees, streamed if a stream was asked for. Only its tool calls are real.
+
+- `combiner` is yours to choose, and the Hive Mind is refused without one. Choose your strongest model: it does not have to be in the lane. It is sent each request once, so it may be a paid route. The primary, and any route that sends your Anthropic login, can never be used, as a worker or as the combiner.
+- **What it costs.** With three workers, each request makes four calls, and a helper agent makes a request at every step. Free allowances run out that much faster, so workers must be routes marked `"free": true` unless `allow_paid` is true. It is also slower than one route: nothing is shown until the workers are done.
+- A worker still going after `wait_seconds` (default 60) is cancelled, and the combiner works with the answers that are in. A worker that fails is left out, and rested as usual.
+- If the combiner fails or is resting, the lane's other routes are tried in its place with the same answers, then `when_exhausted` applies. The subscription, if it comes to that, gets the original request without the answers.
+- Requests larger than `max_input_tokens` (default 60,000), and requests with fewer than two workers awake, go down the lane in order instead.
+- Each worker's call writes its own `metrics.jsonl` row noted `draft`, and the combiner's is noted `combining N drafts`.
+
+The order a model request is checked in: a Hive Workers lane first, then the normal path (the subscription, then `fallback_chain`, then overflow). `count_tokens` and Claude Code's control traffic never touch Swarm. Each request Swarm handles is recorded in `metrics.jsonl` with a `swarm` field naming the part (`hive_workers`, `forager_routing`, `scout_dispatch`, `hive_mind`).
 
 ## Overflow pruning
 

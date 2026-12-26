@@ -69,6 +69,15 @@ func New(cfg config.Config, statePath, metricsPath string, logger *log.Logger) (
 		problem("A Swarm lane matches the main session", warn)
 	}
 	lanes := buildLanes(cfg, built, logger)
+	mindCombiner := -1
+	if hm := cfg.Swarm.HiveMind; hm != nil && hm.Combiner != "" {
+		if i := cfg.RouteIndex(hm.Combiner); i >= 0 {
+			mindCombiner = built[i]
+		}
+		if mindCombiner < 0 {
+			logger.Printf("swarm hive_mind combiner=%q not in use (not configured or could not be built); its lanes go in order", hm.Combiner)
+		}
+	}
 	var secondary Provider
 	if len(fallbacks) > 0 {
 		secondary = fallbacks[0]
@@ -138,6 +147,7 @@ func New(cfg config.Config, statePath, metricsPath string, logger *log.Logger) (
 		fallbacks:       fallbacks,
 		routeIDs:        routeIDs,
 		lanes:           lanes,
+		mindCombiner:    mindCombiner,
 		overflowForager: buildOverflowForager(cfg, built, len(fallbacks)),
 		client:          &http.Client{Timeout: 0, Transport: inference, CheckRedirect: neverFollow},
 		probe:           probeNetwork,
